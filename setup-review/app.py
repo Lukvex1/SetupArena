@@ -76,9 +76,16 @@ async def guards(r,call_next):
         if not r.headers.get('content-length'): return error('Dateigröße fehlt.',411)
         if length<0 or length>MAX_BODY: return error('Die Einsendung ist zu groß.',413)
         origin=r.headers.get('origin')
-        if origin and urlsplit(origin).netloc.lower() != r.url.netloc.lower():
-            # With a reverse proxy, configure trusted forwarded headers and HTTPS.
-            return error('Anfrage von fremder Website blockiert.',403)
+        # Render publishes the trusted external HTTPS URL independently of proxy headers.
+        public_url=os.environ.get('RENDER_EXTERNAL_URL','').strip() or str(r.base_url)
+        expected=urlsplit(public_url)
+        if origin:
+            try:
+                actual=urlsplit(origin)
+                if (actual.scheme.lower(),actual.netloc.lower()) != (expected.scheme.lower(),expected.netloc.lower()):
+                    return error('Anfrage von fremder Website blockiert.',403)
+            except ValueError:
+                return error('Anfrage von fremder Website blockiert.',403)
     res=await call_next(r)
     res.headers['X-Content-Type-Options']='nosniff'; res.headers['Referrer-Policy']='no-referrer'; res.headers['X-Frame-Options']='DENY'
     res.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
