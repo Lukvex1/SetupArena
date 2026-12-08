@@ -87,7 +87,7 @@ async def guards(r,call_next):
             except ValueError:
                 return error('Anfrage von fremder Website blockiert.',403)
     res=await call_next(r)
-    res.headers['X-Content-Type-Options']='nosniff'; res.headers['Referrer-Policy']='no-referrer'; res.headers['X-Frame-Options']='DENY'
+    res.headers['X-Content-Type-Options']='nosniff'; res.headers['Referrer-Policy']='same-origin'; res.headers['X-Frame-Options']='DENY'
     res.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     if r.url.path.startswith(('/admin','/media','/stream')): res.headers['Cache-Control']='no-store'
     return res
