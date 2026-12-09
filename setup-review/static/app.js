@@ -1,233 +1,304 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const hide = $('arena-hide'), restore = $('arena-restore');
+  const dock = $('arena-dock') || document.querySelector('.stream-controls');
+  function toggleDock(hidden) {
+    if (!dock || !restore) return;
+    dock.classList.toggle('arena-hidden', hidden);
+    restore.hidden = !hidden;
+    if (hidden) restore.focus(); else if (hide) hide.focus();
+  }
+  hide?.addEventListener('click', () => toggleDock(true));
+  restore?.addEventListener('click', () => toggleDock(false));
+  $('live-fullscreen')?.addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { /* browser may disallow fullscreen */ }
+  });
 
-const files = document.querySelector('#files');
-const previews = document.querySelector('#previews');
-const err = document.querySelector('#file-error');
-const send = document.querySelector('#send');
-
-let selectedFiles = [];
-let urls = [];
-let generation = 0;
-let ready = false;
-let submitting = false;
-
-const isImage = f => /\.(jpe?g|png|webp)$/i.test(f.name);
-const isVideo = f => /\.(mp4|mov|webm)$/i.test(f.name);
-
-function syncFiles() {
-    const dt = new DataTransfer();
-
-    selectedFiles.forEach(file => dt.items.add(file));
-
-    files.files = dt.files;
-}
-
-async function renderFiles(message = '') {
-    const gen = ++generation;
-
-    ready = false;
-    send.disabled = true;
-
-    previews.replaceChildren();
-    urls.forEach(url => URL.revokeObjectURL(url));
-    urls = [];
-
-    err.textContent = message;
-
-    const checks = [];
-
-    selectedFiles.forEach((file, index) => {
-        const image = isImage(file);
-        const url = URL.createObjectURL(file);
-
-        urls.push(url);
-
-        const media = document.createElement(
-            image ? 'img' : 'video'
-        );
-
-        if (!image) {
-            media.controls = true;
-            media.preload = 'metadata';
-            media.playsInline = true;
-
-            checks.push(new Promise(resolve => {
-                let done = false;
-
-                const finish = () => {
-                    if (done) return;
-                    done = true;
-
-                    resolve(
-                        Number.isFinite(media.duration)
-                        && media.duration > 60.05
-                    );
-                };
-
-                media.onloadedmetadata = finish;
-                media.onerror = finish;
-                setTimeout(finish, 3000);
-            }));
-        } else {
-            media.alt = file.name;
-        }
-
-        media.src = url;
-
-        const figure = document.createElement('figure');
-        const caption = document.createElement('figcaption');
-
-        caption.textContent = file.name;
-
-        const remove = document.createElement('button');
-
-        remove.type = 'button';
-        remove.className = 'btn';
-        remove.textContent = '✕ Entfernen';
-
-        remove.addEventListener('click', () => {
-            if (submitting) return;
-
-            selectedFiles.splice(index, 1);
-
-            syncFiles();
-            renderFiles();
-        });
-
-        figure.append(media, caption, remove);
-        previews.append(figure);
-    });
-
-    const results = await Promise.all(checks);
-
-    if (gen !== generation) return;
-
-    if (results.some(Boolean)) {
-        err.textContent =
-            'Videos dürfen maximal 60 Sekunden lang sein. Bitte entferne das zu lange Video.';
-        return;
+  function el(tag, text, cls) {
+    const n = document.createElement(tag);
+    if (text !== undefined) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  }
+  const animations = new WeakMap();
+  function settle(box) { animations.get(box)?.(); }
+  function slideTo(box, node, direction = 1) {
+    settle(box);
+    const old = box.querySelector('.arena-current');
+    if (old === node) return;
+    node.classList.add('arena-slide', 'arena-current');
+    if (!old || !old.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (old?.tagName === 'VIDEO') old.pause();
+      box.replaceChildren(node);
+      return;
     }
+    old.classList.remove('arena-current');
+    if (old.tagName === 'VIDEO') old.pause();
+    box.append(node);
+    const options = {duration: 320, easing: 'cubic-bezier(.22,.75,.25,1)', fill: 'both'};
+    const out = old.animate([{transform:'translateX(0)'},{transform:`translateX(${-100*direction}%)`}], options);
+    const incoming = node.animate([{transform:`translateX(${100*direction}%)`},{transform:'translateX(0)'}], options);
+    let done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      old.remove();
+      out.cancel(); incoming.cancel();
+      animations.delete(box);
+    }
+    animations.set(box, finish);
+    incoming.finished.then(finish, finish);
+  }
 
-    ready = selectedFiles.length > 0;
-
-    send.disabled =
-        !ready || submitting || send.dataset.locked === '1';
-}
-
-if (files) {
-    files.addEventListener('change', () => {
-        if (submitting) return;
-
-        const incoming = Array.from(files.files);
-        const messages = [];
-
-        for (const file of incoming) {
-            const image = isImage(file);
-            const video = isVideo(file);
-
-            if (!image && !video) {
-                messages.push('Nicht unterstütztes Format.');
-                continue;
-            }
-
-            const duplicate = selectedFiles.some(existing =>
-                existing.name === file.name &&
-                existing.size === file.size &&
-                existing.lastModified === file.lastModified
-            );
-
-            if (duplicate) continue;
-
-            const images = selectedFiles.filter(isImage).length;
-            const videos = selectedFiles.filter(isVideo).length;
-
-            if ((image && images >= 5) ||
-                (video && videos >= 2)) {
-                messages.push('Maximal 5 Fotos und 2 Videos.');
-                continue;
-            }
-
-            if (file.size === 0) {
-                messages.push('Eine Datei ist leer.');
-                continue;
-            }
-
-            if (file.size > (image ? 10 : 50) * 1000 * 1000) {
-                messages.push('Eine Datei ist zu groß.');
-                continue;
-            }
-
-            selectedFiles.push(file);
-        }
-
-        syncFiles();
-
-        renderFiles([...new Set(messages)].join(' '));
-    });
-
-    renderFiles();
-
-    document.querySelector('#submit-form')
-        .addEventListener('submit', e => {
-            if (!ready || submitting ||
-                send.dataset.locked === '1') {
-                e.preventDefault();
-                return;
-            }
-
-            submitting = true;
-            send.disabled = true;
-            send.textContent = 'Wird hochgeladen …';
-
-            document.querySelector('#upload-status').textContent =
-                'Bitte dieses Fenster geöffnet lassen, bis die Bestätigung erscheint.';
-        });
-}
-
-for (const f of document.querySelectorAll('form[data-confirm]')) {
-    f.addEventListener('submit', e => {
-        if (!confirm(f.dataset.confirm)) {
-            e.preventDefault();
-        }
-    });
-}
-
-const fullscreen = document.querySelector('#fullscreen');
-
-if (fullscreen) {
-    fullscreen.addEventListener('click', () => {
-        if (document.fullscreenElement) {
-            document.exitFullscreen();
-        } else {
-            document.documentElement.requestFullscreen().catch(() => {});
-        }
-    });
-
-    document.querySelector('#hide-controls')
-        ?.addEventListener('click', () => {
-            document.body.classList.toggle('controls-hidden');
-        });
-
-    document.addEventListener('keydown', e => {
-        if (e.target.matches('video,input,textarea,button')) return;
-
-        const map = {
-            ArrowLeft: 'prev-media',
-            ArrowRight: 'next-media',
-            ArrowUp: 'prev-setup',
-            ArrowDown: 'next-setup'
+  // Load the actual element offscreen, then reuse it. This also works when
+  // media responses are marked no-store by the server.
+  function loadMedia(kind, url) {
+    const video = kind === 'video';
+    const node = el(video ? 'video' : 'img');
+    if (video) { node.controls = true; node.playsInline = true; node.preload = 'auto'; }
+    else { node.alt = 'Gaming-Setup'; node.decoding = 'async'; }
+    return new Promise((resolve, reject) => {
+      let done = false, fallback;
+      const timeout = setTimeout(() => finish(false), 20000);
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        clearTimeout(timeout); clearTimeout(fallback);
+        node.onload = node.onerror = node.onloadeddata = node.onloadedmetadata = null;
+        if (ok) resolve(node); else { node.removeAttribute('src'); reject(Error('Medium konnte nicht geladen werden.')); }
+      }
+      node.onerror = () => finish(false);
+      if (video) {
+        node.onloadeddata = () => finish(true);
+        // Some mobile browsers do not buffer video frames before user interaction.
+        node.onloadedmetadata = () => { fallback = setTimeout(() => finish(true), 2500); };
+      } else {
+        node.onload = async () => {
+          try { if (node.decode) await node.decode(); } catch { /* load already succeeded */ }
+          finish(node.naturalWidth > 0);
         };
-
-        if (map[e.key]) {
-            e.preventDefault();
-            document.getElementById(map[e.key])?.click();
-        }
-
-        if (e.key.toLowerCase() === 'h') {
-            document.body.classList.toggle('controls-hidden');
-        }
-
-        if (e.key.toLowerCase() === 'f') {
-            fullscreen.click();
-        }
+      }
+      node.src = url;
     });
-}
+  }
+  function addSwipe(box, move) {
+    let start = null;
+    box.addEventListener('touchstart', e => {
+      start = e.touches.length === 1 && e.target.tagName !== 'VIDEO'
+        ? [e.touches[0].clientX, e.touches[0].clientY] : null;
+    }, {passive:true});
+    box.addEventListener('touchcancel', () => { start = null; }, {passive:true});
+    box.addEventListener('touchend', e => {
+      if (!start || !e.changedTouches.length) { start = null; return; }
+      const dx = e.changedTouches[0].clientX - start[0];
+      const dy = e.changedTouches[0].clientY - start[1];
+      start = null;
+      if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy)*1.5) move(dx < 0 ? 1 : -1);
+    }, {passive:true});
+  }
+
+  // Normal, private Stream-Modus (/stream): intercept only media links.
+  // Setup navigation remains the existing server-side navigation.
+  function initStream() {
+    const box = document.querySelector('.stream .stage');
+    const prev = $('prev-media'), next = $('next-media');
+    const meta = document.querySelector('.stream-meta');
+    if (!box || !prev || !next || !meta) return;
+    box.classList.add('arena-carousel');
+    const first = box.querySelector('img,video');
+    if (first) {
+      first.classList.add('arena-slide','arena-current');
+      if (first.tagName === 'IMG') first.loading = 'eager';
+    }
+    const notice = el('p', '', 'arena-media-notice');
+    notice.setAttribute('role','status'); notice.hidden = true;
+    box.after(notice);
+    const cache = new Map();
+    let changing = false;
+    const absolute = url => new URL(url, location.href).href;
+    function index(url) { return Number(new URL(url, location.href).searchParams.get('m') || 0); }
+    function validLink(link) { return index(link.href) !== index(location.href); }
+    function getPage(url) {
+      const key = absolute(url);
+      if (!cache.has(key)) {
+        const task = fetch(key, {cache:'no-store', credentials:'same-origin'}).then(async response => {
+          if (!response.ok || response.redirected) throw Error('Seite konnte nicht geladen werden.');
+          const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+          const media = doc.querySelector('.stream .stage img, .stream .stage video');
+          if (!media || !doc.querySelector('.stream-meta') || !doc.getElementById('prev-media') || !doc.getElementById('next-media')) throw Error('Medium nicht verfügbar.');
+          return {doc, kind:media.tagName === 'VIDEO' ? 'video' : 'image', url:absolute(media.getAttribute('src')), loaded:null};
+        });
+        cache.set(key, task);
+        task.catch(() => { if (cache.get(key) === task) cache.delete(key); });
+      }
+      return cache.get(key);
+    }
+    function ensureMedia(page) {
+      if (!page.loaded) {
+        page.loaded = loadMedia(page.kind, page.url);
+        page.loaded.catch(() => { page.loaded = null; });
+      }
+      return page.loaded;
+    }
+    function prefetch() {
+      for (const link of [prev,next]) if (validLink(link)) {
+        getPage(link.href).then(page => page.kind === 'image' ? ensureMedia(page) : null).catch(() => {});
+      }
+    }
+    async function move(link, direction) {
+      if (changing || !validLink(link)) return;
+      changing = true;
+      const url = link.href;
+      notice.textContent = 'Medium wird geladen …'; notice.hidden = false;
+      try {
+        const page = await getPage(url);
+        const node = await ensureMedia(page);
+        slideTo(box, node, direction);
+        const newMeta = page.doc.querySelector('.stream-meta');
+        meta.replaceChildren(...Array.from(newMeta.childNodes).map(n => document.importNode(n,true)));
+        for (const id of ['prev-media','next-media','prev-setup','next-setup']) {
+          const updated = page.doc.getElementById(id);
+          if (updated && $(id)) $(id).setAttribute('href', updated.getAttribute('href'));
+        }
+        // Do not retain video downloads after leaving them.
+        if (page.kind === 'video') page.loaded = null;
+        history.pushState({arenaMedia:true}, '', url);
+        notice.hidden = true;
+        prefetch();
+      } catch {
+        notice.textContent = 'Medium konnte nicht geladen werden. Bitte erneut versuchen.';
+      } finally { changing = false; }
+    }
+    for (const [link, direction] of [[prev,-1],[next,1]]) {
+      link.addEventListener('click', e => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault(); move(link,direction);
+      });
+    }
+    addSwipe(box, direction => move(direction < 0 ? prev : next, direction));
+    window.addEventListener('popstate', () => location.reload());
+    prefetch();
+  }
+  initStream();
+
+  // Public live page and admin host page: retain the existing synchronized vote logic.
+  const root = $('arena-live');
+  if (!root) return;
+  const host = root.dataset.host === '1';
+  let state = null, busy = false, fetching = false, stageKey = '', detailsKey = '', rankKey = '';
+  const status = $('live-status'), error = $('live-error'), stage = $('live-stage'), details = $('live-details'), ballot = $('live-ballot'), result = $('live-result'), ranking = $('live-ranking'), scores = $('live-scores'), control = $('live-controls');
+  const fmt = n => new Intl.NumberFormat('de-DE',{maximumFractionDigits:2,minimumFractionDigits:1}).format(n);
+  function btn(label, action, extra = {}, disabled = false) { const b = el('button',label,'btn'); b.type='button'; b.disabled=disabled; b.addEventListener('click',()=>send(action,extra)); return b; }
+  let stageBox = null, stageCaption = null, setupKey = '', shownIndex = 0, mediaGeneration = 0;
+  let imageCache = new Map();
+  function getLiveMedia(m) {
+    if (m.kind === 'video') return loadMedia(m.kind,m.url);
+    if (!imageCache.has(m.url)) {
+      const cache = imageCache;
+      const pending = loadMedia(m.kind,m.url);
+      cache.set(m.url,pending);
+      pending.catch(() => { if (cache.get(m.url) === pending) cache.delete(m.url); });
+    }
+    return imageCache.get(m.url);
+  }
+  function prefetchLive(setup, i) {
+    for (const neighbor of [setup.media[i-1],setup.media[i+1]]) {
+      if (neighbor?.kind === 'image') getLiveMedia(neighbor).catch(() => {});
+    }
+  }
+  function renderStage(s, setup, active) {
+    const currentSetup = JSON.stringify([s.event,s.sid,Boolean(setup)]);
+    const medium = setup?.media?.[s.medium];
+    const key = JSON.stringify([currentSetup,s.medium,medium?.url,s.phase==='finished']);
+    if (key === stageKey) return;
+    stageKey = key;
+    const generation = ++mediaGeneration;
+    if (!setup || currentSetup !== setupKey) {
+      if (stageBox) { settle(stageBox); stageBox.querySelector('video')?.pause(); }
+      stage.replaceChildren(); stageBox = stageCaption = null;
+      imageCache = new Map(); setupKey = currentSetup; shownIndex = s.medium;
+      if (!setup) {
+        stage.append(el('p',active?'Dieses Setup ist nicht mehr verfügbar.':'Sobald die Live-Runde beginnt, erscheint hier das aktuelle Setup.','panel'));
+        return;
+      }
+      stageBox = el('div',undefined,'arena-stage arena-carousel');
+      stageCaption = el('p','','muted');
+      stage.append(el('h2',setup.name),stageBox,stageCaption);
+      if (host) addSwipe(stageBox, direction => {
+        const i = state.medium + direction;
+        if (state.setup && i >= 0 && i < state.setup.media.length) send('medium',{medium:i});
+      });
+    }
+    if (!medium) {
+      settle(stageBox); stageBox.replaceChildren(el('p','Keine Medien vorhanden.'));
+      stageCaption.textContent = 'Keine Medien'; return;
+    }
+    const box = stageBox, caption = stageCaption;
+    const label = `Medium ${s.medium+1} / ${setup.media.length}`;
+    caption.textContent = `${label} · wird geladen …`;
+    if (!box.querySelector('.arena-current')) box.replaceChildren(el('p','Medium wird geladen …'));
+    getLiveMedia(medium).then(node => {
+      if (generation !== mediaGeneration || box !== stageBox) { if (node.tagName === 'VIDEO') node.pause(); return; }
+      if (!box.querySelector('.arena-current')) box.replaceChildren();
+      slideTo(box,node,s.medium < shownIndex ? -1 : 1);
+      shownIndex = s.medium;
+      caption.textContent = label;
+      prefetchLive(setup,s.medium);
+    }).catch(() => {
+      if (generation !== mediaGeneration || box !== stageBox) return;
+      caption.textContent = `${label} · Laden fehlgeschlagen. Neuer Versuch …`;
+      if (!box.querySelector('.arena-current')) box.replaceChildren(el('p','Medium konnte nicht geladen werden.'));
+      stageKey = ''; // Retry on the next state poll.
+    });
+  }
+  function render(s) {
+    state=s;
+    const active = s.phase === 'voting' || s.phase === 'result';
+    const setup = active ? s.setup : null;
+    status.textContent = s.phase==='idle'?'Noch keine Live-Runde gestartet.':s.phase==='finished'?'Live-Runde beendet.':`Setup ${s.position} von ${s.count} · ${s.phase==='voting'?'Abstimmung geöffnet':'Abstimmung abgeschlossen'}`;
+    renderStage(s,setup,active);
+    const dk=JSON.stringify(setup&&[setup.name,setup.hardware,setup.description,setup.value]);
+    if(dk!==detailsKey){detailsKey=dk;details.replaceChildren();details.hidden=!setup;if(setup){details.append(el('h2','Hardware & Setup-Details'));if(setup.hardware)details.append(el('h3','Hardware'),el('p',setup.hardware,'arena-pre'));if(setup.value!==null&&setup.value!==undefined&&setup.value!=='')details.append(el('h3','Gesamtwert'),el('p',`${Number(setup.value).toLocaleString('de-DE')} €`,'arena-value'));if(setup.description)details.append(el('h3','Beschreibung'),el('p',setup.description,'arena-pre'));}}
+    ballot.hidden=!(setup&&s.phase==='voting');
+    scores.replaceChildren();
+    if(!ballot.hidden){for(let i=1;i<=10;i++)scores.append(btn(String(i),'vote',{score:i},busy||s.voted));$('live-vote-info').textContent=s.voted?'Deine Stimme wurde gespeichert. Das Ergebnis erscheint nach Abschluss.':'Wähle 1 bis 10 Punkte. Jede Stimme zählt gleich viel.';}
+    result.hidden=!(s.phase==='result'&&s.result);
+    if(!result.hidden){result.replaceChildren(el('h2','Ergebnis'),el('div',`${fmt(s.result.average)} / 10`,'arena-result-score'),el('p',`${s.result.votes} Stimmen · Platz ${s.ranking.findIndex(x=>x.sid===s.sid)+1}`));}
+    const rk=JSON.stringify(s.ranking);
+    if(rk!==rankKey){rankKey=rk;ranking.replaceChildren();ranking.hidden=!s.ranking.length;if(s.ranking.length){ranking.append(el('h2',s.phase==='finished'?'Finale Rangliste':'Aktuelle Rangliste'));s.ranking.forEach((r,i)=>{const row=el('div',undefined,'entry');row.append(el('strong',`#${i+1} · ${r.name}`),el('span',`${fmt(r.average)} / 10 · ${r.votes} Stimmen`));ranking.append(row);});}}
+    if(s.phase==='finished'&&s.ranking.length)ranking.querySelector('h2').textContent='Finale Rangliste';
+    ranking.hidden=s.phase==='voting'||!s.ranking.length;
+    control.replaceChildren();
+    if(host){
+      if(!active)control.append(btn('Live-Runde starten','start',{},busy));
+      else {
+        control.append(btn('‹ Medium','medium',{medium:Math.max(0,s.medium-1)},busy||!setup||s.medium<=0),btn('Medium ›','medium',{medium:s.medium+1},busy||!setup||s.medium>=setup.media.length-1));
+        if(s.phase==='voting')control.append(btn('Abstimmung abschließen','close',{},busy||!s.voted||!setup));
+        if(s.phase==='result')control.append(btn(s.position>=s.count?'Rangliste abschließen':'Nächstes Setup','next',{},busy));
+        control.append(btn('Live-Runde beenden','stop',{},busy));
+      }
+    }
+  }
+  let actionVersion = 0, refreshVersion = 0;
+  async function refresh(force = false){
+    if((fetching&&!force)||busy)return;fetching=true;
+    const version=actionVersion, request=++refreshVersion;
+    try{const r=await fetch('/live/state',{cache:'no-store'});if(!r.ok)throw Error();const s=await r.json();if(version===actionVersion&&request===refreshVersion&&!busy)render(s);}
+    catch{if(version===actionVersion&&request===refreshVersion&&!busy){if(state)render(state);status.textContent='Verbindung unterbrochen. Erneuter Verbindungsversuch …';}}
+    finally{if(request===refreshVersion)fetching=false;}
+  }
+  async function send(action,extra){
+    if(busy||!state)return;
+    if(action==='stop'&&!confirm('Live-Runde beenden? Bereits veröffentlichte Ergebnisse bleiben bis zum nächsten Start erhalten.'))return;
+    if(action==='start'&&state.phase==='finished'&&!confirm('Neue Live-Runde starten? Die vorherige Live-Rangliste wird ersetzt.'))return;
+    busy=true;actionVersion++;error.textContent='';render(state);
+    try{const r=await fetch('/live/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,event:state.event,sid:state.sid,token:root.dataset.token,...extra})});const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'Aktion fehlgeschlagen.');}
+    catch(e){error.textContent=e.message||'Aktion fehlgeschlagen.';}
+    finally{busy=false;await refresh(true);}
+  }
+  refresh();setInterval(refresh,2000);
+})();
