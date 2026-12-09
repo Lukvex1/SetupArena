@@ -64,7 +64,7 @@ def rate(key,count,window):
     return api('POST','/rest/v1/rpc/arena_rate',json={'p_key':key,'p_count':count,'p_window':window}) is True
 
 def page(title,body,admin=False):
-    return HTMLResponse(f'''<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · {esc(BRAND)}</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/live.css?v=3"><script src="/static/app.js" defer></script><script src="/static/live.js?v=3" defer></script></head><body><header><a class="brand" href="/">{esc(BRAND)}</a><nav><a href="/">Einsenden</a><a href="/live">Live-Bewertung</a><a href="/admin">Admin</a></nav></header><main>{body}</main><footer>Community Setup Review · <a href="/privacy">Datenschutz & Hinweise</a></footer></body></html>''')
+    return HTMLResponse(f'''<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · {esc(BRAND)}</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/live.css?v=4"><script src="/static/app.js" defer></script><script src="/static/live.js?v=4" defer></script></head><body><header><a class="brand" href="/">{esc(BRAND)}</a><nav><a href="/">Einsenden</a><a href="/live">Live-Bewertung</a><a href="/admin">Admin</a></nav></header><main>{body}</main><footer>Community Setup Review · <a href="/privacy">Datenschutz & Hinweise</a></footer></body></html>''')
 def error(msg,status=400):
     p=page('Hinweis',f'<section class="panel"><h1>Das hat nicht geklappt.</h1><p>{esc(msg)}</p><a class="btn" href="/">Zurück</a></section>'); p.status_code=status; return p
 
@@ -266,6 +266,21 @@ def ranking(r:Request):
     rows=setups(select='name,rating',status='in.(approved,rated,archived)',rating='not.is.null',order='rating.desc,created.asc',limit=1000)
     content=''.join(f'<div class="entry"><strong>#{i} · {esc(s["name"])}</strong><b>{s["rating"]}/10</b></div>' for i,s in enumerate(rows,1)) or '<p>Keine Bewertungen vorhanden.</p>'
     return page('Rangliste',f'<a href="/admin">← Übersicht</a><section class="panel"><h1>Rangliste</h1>{content}</section>')
+@app.post('/stream/rate/{sid}')
+async def stream_rate(r:Request,sid:str):
+    if not session(r): return go('/admin')
+    if not re.fullmatch(r'[0-9a-f]{24}',sid): return error('Nicht gefunden.',404)
+    async with r.form() as f:
+        if not allowed(r,f): return error('Nicht erlaubt.',403)
+        try:
+            rating=int(f.get('rating','')); i=int(f.get('i','0')); m=int(f.get('m','0'))
+        except (ValueError,TypeError): return error('Ungültige Bewertung.')
+        if not 1<=rating<=10 or not 0<=i<1000 or not 0<=m<7: return error('Ungültige Bewertung.')
+        s,_=await run_in_threadpool(get_setup,sid)
+        if not s or s['status'] not in ('approved','rated'): return error('Setup nicht freigegeben.',404)
+        await run_in_threadpool(api,'PATCH','/rest/v1/arena_setups',params={'id':'eq.'+sid,'status':'in.(approved,rated)'},json={'rating':rating})
+    return go(f'/stream?i={i}&m={m}')
+
 @app.get('/stream')
 def stream(r:Request, i:int=0, m:int=0):
     if not session(r): return go('/admin')
@@ -273,7 +288,9 @@ def stream(r:Request, i:int=0, m:int=0):
     if not rows: return page('Stream','<section class="panel center"><h1>Keine freigegebenen Setups</h1><a href="/admin">Zum Adminbereich</a></section>')
     i=max(0,min(i,len(rows)-1)); s=rows[i]; _,ms=get_setup(s['id']); m=max(0,min(m,len(ms)-1)); media=media_html(ms[m],s['id']) if ms else '<p>Keine Medien</p>'
     score=f'<span class="score">{s["rating"]}/10</span>' if s['rating'] else ''
-    return HTMLResponse(f'''<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stream · {esc(BRAND)}</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/live.css?v=3"><script src="/static/app.js" defer></script><script src="/static/live.js?v=3" defer></script></head><body class="stream"><div class="stream-head"><span class="brand">{esc(BRAND)}</span><a class="btn" href="/admin">← Setup-Übersicht</a><span class="eyebrow">SETUP {i+1:02d} / {len(rows):02d}</span></div><div class="stage">{media}</div><div class="stream-meta"><div><h1>{esc(s['name'])}</h1><span class="muted">Community Setup · Medium {m+1}/{len(ms)}</span></div>{score}<div class="stream-details">{details(s)}</div></div><div class="stream-controls"><a id="prev-setup" class="btn" href="/stream?i={max(0,i-1)}">‹ Setup</a><a id="prev-media" class="btn" href="/stream?i={i}&amp;m={max(0,m-1)}">‹ Medium</a><a id="next-media" class="btn" href="/stream?i={i}&amp;m={min(len(ms)-1,m+1)}">Medium ›</a><a id="next-setup" class="btn" href="/stream?i={min(len(rows)-1,i+1)}">Setup ›</a><button class="btn" id="live-fullscreen">Vollbild</button><button class="btn" id="arena-hide">Leiste ausblenden</button></div><button class="btn arena-restore" id="arena-restore" hidden aria-label="Leiste einblenden">⌃</button></body></html>''')
+    rating_buttons=''.join(f'<button type="submit" name="rating" value="{n}" class="btn {"arena-rating-selected" if s["rating"]==n else ""}" aria-label="{n} von 10 Punkten">{n}</button>' for n in range(1,11))
+    rate_form=f'<form class="stream-rate" method="post" action="/stream/rate/{esc(s["id"])}">{hidden(r)}<input type="hidden" name="i" value="{i}"><input type="hidden" name="m" value="{m}"><h2>Deine Bewertung</h2><div class="arena-scores">{rating_buttons}</div><p class="muted">{("Gespeichert: "+str(s["rating"])+" / 10") if s["rating"] else "Wähle 1 bis 10 Punkte."}</p></form>'
+    return HTMLResponse(f'''<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stream · {esc(BRAND)}</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/live.css?v=4"><script src="/static/app.js" defer></script><script src="/static/live.js?v=4" defer></script></head><body class="stream"><div class="stream-head"><span class="brand">{esc(BRAND)}</span><a class="btn" href="/admin">← Setup-Übersicht</a><span class="eyebrow">SETUP {i+1:02d} / {len(rows):02d}</span></div><div class="stage">{media}</div><div class="stream-meta"><div><h1>{esc(s['name'])}</h1><span class="muted">Community Setup · Medium {m+1}/{len(ms)}</span></div>{score}{rate_form}<div class="stream-details">{details(s)}</div></div><div class="stream-controls"><a id="prev-setup" class="btn" href="/stream?i={max(0,i-1)}">‹ Setup</a><a id="prev-media" class="btn" href="/stream?i={i}&amp;m={max(0,m-1)}">‹ Medium</a><a id="next-media" class="btn" href="/stream?i={i}&amp;m={min(len(ms)-1,m+1)}">Medium ›</a><a id="next-setup" class="btn" href="/stream?i={min(len(rows)-1,i+1)}">Setup ›</a><button class="btn" id="live-fullscreen">Vollbild</button><button class="btn" id="arena-hide">Leiste ausblenden</button></div><button class="btn arena-restore" id="arena-restore" hidden aria-label="Leiste einblenden">⌃</button></body></html>''')
 
 
 # Live event: all writes serialized by the database function. Public clients only
