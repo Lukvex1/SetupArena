@@ -1,3 +1,4 @@
+/* SetupArena – Animationen v5: Admin/Stream aktiv, Zuschauer nach Systemeinstellung. */
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -24,34 +25,51 @@
     if (cls) n.className = cls;
     return n;
   }
+  // The host and the private stream are presentation views. Their effects
+  // are intentional even when the OS asks to reduce motion. Public viewers
+  // keep their own accessibility preference.
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  function motionAllowed() {
+    return document.body.classList.contains('stream') ||
+      $('arena-live')?.dataset.host === '1' || !reducedMotion.matches;
+  }
   const animations = new WeakMap();
   function settle(box) { animations.get(box)?.(); }
   function slideTo(box, node, direction = 1) {
+    // Finish the previous transition before reusing a cached media element.
     settle(box);
     const old = box.querySelector('.arena-current');
     if (old === node) return;
     node.classList.add('arena-slide', 'arena-current');
-    if (!old || !old.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!old || !motionAllowed() || typeof node.animate !== 'function') {
       if (old?.tagName === 'VIDEO') old.pause();
       box.replaceChildren(node);
       return;
     }
-    old.classList.remove('arena-current');
     if (old.tagName === 'VIDEO') old.pause();
+    old.classList.remove('arena-current');
     box.append(node);
-    const options = {duration: 480, easing: 'cubic-bezier(.22,.75,.25,1)', fill: 'both'};
-    const out = old.animate([{translate:'0% 0'},{translate:`${-100*direction}% 0`}], options);
-    const incoming = node.animate([{translate:`${100*direction}% 0`},{translate:'0% 0'}], options);
-    let done = false;
+    // Animate the individual translate property, not transform (which the
+    // existing stylesheet deliberately resets). No layout or image resizing.
+    const offset = direction < 0 ? -100 : 100;
+    const options = {duration: 380, easing: 'cubic-bezier(.25,.65,.25,1)', fill: 'both'};
+    let outgoing, incoming, done = false;
     function finish() {
       if (done) return;
       done = true;
       old.remove();
-      out.cancel(); incoming.cancel();
+      outgoing?.cancel(); incoming?.cancel();
       animations.delete(box);
     }
-    animations.set(box, finish);
-    incoming.finished.then(finish, finish);
+    try {
+      outgoing = old.animate([{translate:'0px 0px'}, {translate:`${-offset}% 0px`}], options);
+      incoming = node.animate([{translate:`${offset}% 0px`}, {translate:'0px 0px'}], options);
+      // A shared start time keeps the two edges together throughout the slide.
+      const start = document.timeline.currentTime;
+      if (start !== null) { outgoing.startTime = start; incoming.startTime = start; }
+      animations.set(box, finish);
+      incoming.finished.then(finish, finish);
+    } catch { finish(); }
   }
 
   // Load the actual element offscreen, then reuse it. This also works when
@@ -278,7 +296,7 @@
     const info = el('p','Ergebnis wird angezeigt …');
     result.replaceChildren(el('h2','Ergebnis'),number,progress,info);
     revealing = true;
-    const start = performance.now();
+    let start = null;
     function finish() {
       number.textContent = `${fmt(target)} / 10`;
       progress.value = target;
@@ -286,16 +304,18 @@
       revealing = false;
       ranking.hidden = !state.ranking.length || state.phase === 'voting';
     }
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
+    if (!motionAllowed()) { finish(); return; }
     function tick(now) {
       if (resultKey !== key) return;
-      const p = Math.min(1,(now-start)/1800);
+      if (start === null) start = now;
+      const p = Math.min(1,Math.max(0,(now-start)/1800));
       const value = target * (1-Math.pow(1-p,3));
       number.textContent = `${fmt(value)} / 10`; progress.value = value;
       if (p < 1) resultFrame = requestAnimationFrame(tick); else finish();
     }
     resultFrame = requestAnimationFrame(tick);
   }
+  let ballotKey = '', controlsKey = '';
   function render(s) {
     state=s;
     const active = s.phase === 'voting' || s.phase === 'result';
@@ -305,13 +325,20 @@
     const dk=JSON.stringify(setup&&[setup.name,setup.hardware,setup.description,setup.value]);
     if(dk!==detailsKey){detailsKey=dk;details.replaceChildren();details.hidden=!setup;if(setup){details.append(el('h2','Hardware & Setup-Details'));if(setup.hardware)details.append(el('h3','Hardware'),el('p',setup.hardware,'arena-pre'));if(setup.value!==null&&setup.value!==undefined&&setup.value!=='')details.append(el('h3','Gesamtwert'),el('p',`${Number(setup.value).toLocaleString('de-DE')} €`,'arena-value'));if(setup.description)details.append(el('h3','Beschreibung'),el('p',setup.description,'arena-pre'));}}
     ballot.hidden=!(setup&&s.phase==='voting');
-    scores.replaceChildren();
-    if(!ballot.hidden){for(let i=1;i<=10;i++)scores.append(btn(String(i),'vote',{score:i},busy||s.voted));$('live-vote-info').textContent=s.voted?'Deine Stimme wurde gespeichert. Das Ergebnis erscheint nach Abschluss.':'Wähle 1 bis 10 Punkte. Jede Stimme zählt gleich viel.';}
+    const bk = JSON.stringify([ballot.hidden, s.event, s.sid, busy, s.voted]);
+    if (bk !== ballotKey) {
+      ballotKey = bk;
+      scores.replaceChildren();
+      if(!ballot.hidden){for(let i=1;i<=10;i++)scores.append(btn(String(i),'vote',{score:i},busy||s.voted));$('live-vote-info').textContent=s.voted?'Deine Stimme wurde gespeichert. Das Ergebnis erscheint nach Abschluss.':'Wähle 1 bis 10 Punkte. Jede Stimme zählt gleich viel.';}
+    }
     renderResult(s);
     const rk=JSON.stringify(s.ranking);
     if(rk!==rankKey){rankKey=rk;ranking.replaceChildren();ranking.hidden=!s.ranking.length;if(s.ranking.length){ranking.append(el('h2',s.phase==='finished'?'Finale Rangliste':'Aktuelle Rangliste'));s.ranking.forEach((r,i)=>{const row=el('div',undefined,'entry');row.append(el('strong',`#${i+1} · ${r.name}`),el('span',`${fmt(r.average)} / 10 · ${r.votes} Stimmen`));ranking.append(row);});}}
     if(s.phase==='finished'&&s.ranking.length)ranking.querySelector('h2').textContent='Finale Rangliste';
     ranking.hidden=s.phase==='voting'||!s.ranking.length||revealing;
+    const ck = JSON.stringify([s.event,s.sid,s.phase,s.medium,s.position,s.count,setup?.media?.length,busy,s.voted]);
+    if (ck === controlsKey) return;
+    controlsKey = ck;
     control.replaceChildren();
     if(host){
       if(!active)control.append(btn('Live-Runde starten','start',{},busy));
