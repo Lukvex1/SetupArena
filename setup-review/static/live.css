@@ -61,3 +61,37 @@
   .stream{padding-bottom:160px}
   .arena-stage.arena-carousel,.stream .stage.arena-carousel{height:clamp(220px,45vh,500px)!important}
 }
+
+/* Desktop width correction for the live review only. */
+@media (min-width: 1000px) {
+  body:has(main > #arena-live) > main {
+    width: 100% !important;
+    max-width: 1800px !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+    margin-inline: auto !important;
+    padding-inline: clamp(20px, 3vw, 56px) !important;
+  }
+  #arena-live {
+    width: 100% !important;
+    max-width: none !important;
+    box-sizing: border-box !important;
+    padding-inline: 0 !important;
+    grid-template-columns: minmax(0, 2.15fr) minmax(300px, 1fr);
+    gap: 24px;
+  }
+  #live-stage, #live-ballot, #live-result, #live-details {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  #live-stage .arena-stage.arena-carousel {
+    height: clamp(320px, 60vh, 850px) !important;
+  }
+  #live-details {
+    padding: clamp(18px, 2vw, 32px);
+    max-height: 73vh;
+    overflow-y: auto;
+  }
+}
