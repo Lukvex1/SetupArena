@@ -30,7 +30,7 @@ client=httpx.Client(base_url=SUPABASE_URL,headers={'apikey':SUPABASE_KEY},timeou
 def api(method,path,**kwargs):
     res=client.request(method,path,**kwargs)
     if not res.is_success:
-        print('Supabase error:',method,path.split('?')[0],res.status_code,flush=True)
+        print('Supabase error:', method, path.split('?')[0], res.status_code, res.text[:1000] if path == '/rest/v1/rpc/arena_live_action' else '', flush=True)
         raise RuntimeError('Supabase request failed')
     return res.json() if res.content else None
 
